@@ -865,11 +865,7 @@ const dark = matchMedia("(prefers-color-scheme: dark)");
 const theme = () => document.documentElement.dataset.theme = dark.matches ? "dark" : "light";
 dark.onchange = theme; theme();
 
-let code = location.hash.slice(1) || load("code");
-if (code.length < 20) code = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2,"0")).join("");
-save("code", code);
-history.replaceState(null, "", "#" + code);
-addEventListener("hashchange", () => location.reload());
+const code = "kaimono-7f3a9c2e5b8d4a16e0c3";
 
 let stores = [], col, editMode = false, undo = null;
 const open = {};
