@@ -827,6 +827,15 @@ html[data-theme="dark"] .theme-toggle::before{ content:"☀️"; }
     transition:opacity .42s cubic-bezier(.22,.61,.36,1);
   }
 </style>
+<style>
+.cal{max-width:640px;margin:0 auto;padding:12px}
+.cal-nav{display:flex;justify-content:space-between;align-items:center;font-weight:900;margin-bottom:8px}
+.cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center}
+.cal-grid button{min-height:50px;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:none;color:inherit;font:700 13px inherit;padding:2px}
+.cal-grid button small{display:block;font-size:10px}
+.cal-grid button.today{border-width:2px;border-color:#4c7a52}
+.cal-grid button.sel{background:#4c7a52;color:#fff}
+</style>
 </head>
 <body>
 <header class="top">
@@ -837,6 +846,7 @@ html[data-theme="dark"] .theme-toggle::before{ content:"☀️"; }
     <button class="foot-btn" id="undo" disabled>↩ 取消</button>
     <button class="foot-btn" id="share">🔗 共有</button>
     <button class="foot-btn" id="clear">🧹 購入済を消す</button>
+    <button class="foot-btn" id="calBtn">📅 カレンダー</button>
     <button class="foot-btn" id="edit">✏️ 編集</button>
   </div>
 </header>
@@ -844,6 +854,7 @@ html[data-theme="dark"] .theme-toggle::before{ content:"☀️"; }
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-app-check-compat.js"></script>
 <script>
 // ▼▼ 自分のFirebaseの設定に置き換える ▼▼
 const firebaseConfig = {
@@ -856,6 +867,8 @@ const firebaseConfig = {
 
   };
 // ▲▲ ここまで ▲▲
+// reCAPTCHA Enterprise のサイトキー（空のままなら使わない）
+const RECAPTCHA_SITE_KEY = "";
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s||"").replace(/[&<>"']/g, c => "&#"+c.charCodeAt(0)+";");
@@ -872,6 +885,35 @@ const code = "kaimono-7f3a9c2e5b8d4a16e0c3";
 
 let stores = [], col, editMode = false, undo = null;
 const open = {};
+const ymd = d => d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
+let calMode = false, days = {}, sel = ymd(new Date()), month = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+const dayRef = d => col.parent.collection("calendar").doc(d);
+// チェックの切り替えと、カレンダーへの記録
+function mark(s, list) {
+  const data = {};
+  list.forEach(([id, t, done]) => {
+    const on = done ? (t.doneOn || ymd(new Date())) : "";
+    data["items."+id+".done"] = done;
+    data["items."+id+".doneOn"] = on;
+    const date = on || t.doneOn;
+    if (date) dayRef(date).set({bought:{[id]: done ? {store:s.name, text:t.text, qty:t.qty||""} : del()}}, {merge:true}).catch(fail);
+  });
+  up(s, data);
+}
+function renderCalendar(main) {
+  const y = month.getFullYear(), m = month.getMonth();
+  let cells = [..."日月火水木金土"].map(w => `<div>${w}</div>`).join("") + "<div></div>".repeat(month.getDay());
+  for (let d = 1; d <= new Date(y, m+1, 0).getDate(); d++) {
+    const key = ymd(new Date(y, m, d)), v = days[key] || {}, n = Object.keys(v.bought || {}).length;
+    cells += `<button data-day="${key}" class="${key===sel?"sel":""} ${key===ymd(new Date())?"today":""}">${d}<small>${v.note?"📝":""}${n?"✓"+n:""}</small></button>`;
+  }
+  const v = days[sel] || {}, bought = Object.values(v.bought || {});
+  main.innerHTML = `<div class="cal"><div class="cal-nav"><button class="icon-btn" data-move="-1">‹</button><span>${y}年${m+1}月</span><button class="icon-btn" data-move="1">›</button></div>
+    <div class="cal-grid">${cells}</div></div>
+    <div class="section-card open"><div class="section-head"><div class="section-title">${sel.replace(/-/g,"/")}</div></div>
+    <div class="task-list"><div class="add-row"><input data-k="memo${sel}" value="${esc(v.note)}" placeholder="予定・メモ（例: 買い物当番）" style="flex:1"><button data-memo>保存</button></div>
+    ${bought.map(t => `<div class="task-row"><div class="task-main"><div class="task-text">${esc(t.text)}</div><div class="task-assignee">${esc(t.store)}${t.qty?" / 数量: "+esc(t.qty):""}</div></div></div>`).join("") || `<div class="empty-note">この日の購入記録はありません</div>`}</div></div>`;
+}
 const sorted = s => Object.entries(s.items || {}).sort((a,b) => a[1].order - b[1].order);
 const up = (s, data) => col.doc(s.id).update(data).catch(fail);
 const del = () => firebase.firestore.FieldValue.delete();
@@ -880,8 +922,9 @@ const icon = (act, label, id="", cls="icon-btn") => `<button class="${cls}" data
 
 function render() {
   const main = $("main"), keep = {}, focus = document.activeElement?.dataset?.k;
-  main.querySelectorAll("input[data-k]").forEach(i => keep[i.dataset.k] = i.value);
+  main.querySelectorAll("input[data-k]").forEach(i => { if (i.value !== i.defaultValue) keep[i.dataset.k] = i.value; });
   main.innerHTML = "";
+  $("calBtn").textContent = calMode ? "🛒 リスト" : "📅 カレンダー";
   let total = 0, done = 0;
   stores.forEach(s => {
     const items = sorted(s), n = items.filter(([,t]) => t.done).length;
@@ -907,9 +950,10 @@ function render() {
       </div>`;
     main.appendChild(card);
   });
-  if (!stores.length) main.innerHTML = `<div class="empty-note">まだ店がありません。「✏️ 編集」から追加してください</div>`;
-  if (editMode) main.insertAdjacentHTML("beforeend", `<div class="add-section-card"><div class="add-row"><input data-k="store" placeholder="店の名前(例: スーパー)" style="flex:1"><button data-act="addStore">＋ 店を追加</button></div></div>`);
-  main.querySelectorAll("input[data-k]").forEach(i => { i.value = keep[i.dataset.k] || ""; if (i.dataset.k === focus) i.focus(); });
+  if (!calMode && !stores.length) main.innerHTML = `<div class="empty-note">まだ店がありません。「✏️ 編集」から追加してください</div>`;
+  if (calMode) renderCalendar(main);
+  else if (editMode) main.insertAdjacentHTML("beforeend", `<div class="add-section-card"><div class="add-row"><input data-k="store" placeholder="店の名前(例: スーパー)" style="flex:1"><button data-act="addStore">＋ 店を追加</button></div></div>`);
+  main.querySelectorAll("input[data-k]").forEach(i => { if (i.dataset.k in keep) i.value = keep[i.dataset.k]; if (i.dataset.k === focus) i.focus(); });
   $("big").textContent = done + " / " + total;
   $("bar").style.width = total ? done/total*100 + "%" : "0%";
   $("edit").textContent = editMode ? "✅ 完了" : "✏️ 編集";
@@ -920,6 +964,19 @@ $("main").onclick = e => {
   const btn = e.target.closest("[data-act]"), card = e.target.closest("[data-store]");
   const act = btn?.dataset.act;
   if (!col) return;
+  if (calMode) {
+    const b = e.target.closest("button");
+    if (!b) return;
+    if (b.dataset.day) sel = b.dataset.day;
+    if (b.dataset.move) month = new Date(month.getFullYear(), month.getMonth() + Number(b.dataset.move), 1);
+    if ("memo" in b.dataset) {
+      const i = b.parentNode.querySelector("input");
+      i.defaultValue = i.value;
+      dayRef(sel).set({note:i.value.trim()}, {merge:true}).catch(fail);
+    }
+    render();
+    return;
+  }
   if (act === "addStore") {
     const i = $("main").querySelector('[data-k="store"]'), name = i.value.trim();
     if (!name) return;
@@ -932,12 +989,13 @@ $("main").onclick = e => {
   const s = stores.find(x => x.id === card.dataset.store);
   if (!act) { if (e.target.closest(".section-head")) { open[s.id] = !open[s.id]; render(); } return; }
   const id = btn.dataset.item, t = id && s.items[id], k = "items." + id;
-  if (act === "check") { up(s, {[k+".done"]: !t.done}); setUndo(() => up(s, {[k+".done"]: t.done})); }
+  if (act === "check") { const on = t.done ? "" : ymd(new Date()); mark(s, [[id, t, !t.done]]); setUndo(() => mark(s, [[id, {...t, doneOn:t.doneOn || on}, t.done]])); }
   if (act === "all") {
     const items = sorted(s), v = items.some(([,x]) => !x.done);
     if (!items.length) return;
-    up(s, Object.fromEntries(items.map(([i]) => ["items."+i+".done", v])));
-    setUndo(() => up(s, Object.fromEntries(items.map(([i,x]) => ["items."+i+".done", x.done]))));
+    const changed = items.filter(([,x]) => x.done !== v);
+    mark(s, changed.map(([i,x]) => [i, x, v]));
+    setUndo(() => mark(s, changed.map(([i,x]) => [i, {...x, doneOn:x.doneOn || ymd(new Date())}, x.done])));
   }
   if (act === "add") {
     const a = card.querySelector('[data-k^="t"]'), q = card.querySelector('[data-k^="q"]'), text = a.value.trim();
@@ -962,7 +1020,8 @@ $("main").onclick = e => {
 $("main").onkeydown = e => {
   if (e.key === "Enter" && !e.isComposing && e.target.dataset.k) e.target.parentNode.querySelector("button").click();
 };
-$("edit").onclick = () => { editMode = !editMode; render(); };
+$("calBtn").onclick = () => { calMode = !calMode; render(); };
+$("edit").onclick = () => { calMode = false; editMode = !editMode; render(); };
 $("undo").onclick = () => { if (undo) undo(); setUndo(null); };
 $("clear").onclick = () => {
   if (!col || !confirm("チェックした品物をすべて消しますか？")) return;
@@ -984,6 +1043,7 @@ $("share").onclick = async () => {
   if (firebaseConfig.apiKey === "YOUR_API_KEY") { $("status").textContent = "Firebase未設定"; return; }
   try {
     firebase.initializeApp(firebaseConfig);
+    if (RECAPTCHA_SITE_KEY) firebase.appCheck().activate(new firebase.appCheck.ReCaptchaEnterpriseProvider(RECAPTCHA_SITE_KEY), true);
     const db = firebase.firestore();
     db.enablePersistence({synchronizeTabs:true}).catch(() => {});
     await firebase.auth().signInAnonymously();
@@ -991,6 +1051,10 @@ $("share").onclick = async () => {
     col.orderBy("order").onSnapshot({includeMetadataChanges:true}, snap => {
       stores = snap.docs.map(d => ({id:d.id, ...d.data()}));
       $("status").textContent = snap.metadata.fromCache ? "同期待ち" : "同期済み";
+      render();
+    }, fail);
+    col.parent.collection("calendar").onSnapshot(snap => {
+      days = Object.fromEntries(snap.docs.map(d => [d.id, d.data()]));
       render();
     }, fail);
   } catch(e) { fail(e); }
